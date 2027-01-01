@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OVERLOAD — Online</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<style>
+:root{font-family:system-ui,-apple-system,Segoe UI,sans-serif;color:#172033;background:#f2f4f8}
+*{box-sizing:border-box}body{margin:0;padding:20px}.wrap{max-width:900px;margin:auto}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+h1{margin:0;font-size:2rem;letter-spacing:.08em}h2{margin:0 0 12px;font-size:1.15rem}
+.panel{background:white;border:1px solid #dce1ea;border-radius:16px;padding:18px;margin:16px 0;box-shadow:0 3px 12px #1720330b}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.row>*{flex:1}
+input,button,select{font:inherit;border-radius:10px;padding:11px 13px;border:1px solid #cbd2df}
+input{min-width:120px}button{background:#172033;color:white;border:0;font-weight:650;cursor:pointer}button.secondary{background:#e9edf5;color:#172033}button:disabled{opacity:.45;cursor:not-allowed}
+.small{color:#657087;font-size:.9rem}.hidden{display:none!important}.status{padding:10px 12px;background:#eef2f8;border-radius:10px;margin-top:10px}
+.piles{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.pile{border-radius:13px;padding:14px;color:white;min-height:94px}
+.pile strong{display:block;font-size:1.8rem}.red{background:#c83d4d}.blue{background:#3577c9}.green{background:#29966c}
+.players{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px}
+.player{padding:10px;background:#f3f5f9;border-radius:10px}.player b{display:block}
+.choices{display:grid;grid-template-columns:repeat(7,1fr);gap:7px}.choices button{padding:12px 4px}
+.tokens{display:grid;grid-template-columns:repeat(4,1fr);gap:7px}.tokens button{padding:10px 4px}
+.selected{outline:3px solid #f1b83b;outline-offset:1px}
+.history{max-height:260px;overflow:auto}.historyline{padding:8px 0;border-bottom:1px solid #edf0f5;font-size:.9rem}
+#roomCode{font-size:1.4rem;font-weight:800;letter-spacing:.12em}
+@media(max-width:520px){body{padding:12px}.panel{padding:14px}.choices{grid-template-columns:repeat(4,1fr)}.tokens{grid-template-columns:repeat(2,1fr)}}
+</style>
+</head>
+<body><div class="wrap">
+<header><h1>OVERLOAD</h1><span class="small">Online multiplayer test</span></header>
+<section id="setup" class="panel">
+<h2>Connect to your game server</h2>
+<p class="small">Paste the Supabase Project URL and anon key from your project settings. This is a public client key; never paste a service-role key here.</p>
+<div class="row"><input id="supabaseUrl" placeholder="Supabase project URL"><input id="supabaseKey" placeholder="Supabase anon / publishable key"></div>
+<div class="row" style="margin-top:10px"><button id="connectBtn">Connect</button></div>
+<div id="connectStatus" class="status">Not connected yet.</div>
+</section>
+<section id="lobby" class="panel hidden">
+<h2>Create a room or join one</h2>
+<div class="row"><input id="playerName" maxlength="18" placeholder="Your name"><button id="createBtn">Create room</button></div>
+<div class="row" style="margin-top:10px"><input id="joinCode" maxlength="6" placeholder="Room code"><button id="joinBtn" class="secondary">Join room</button></div>
+<div id="lobbyStatus" class="status"></div>
+</section>
+<section id="game" class="hidden">
+<div class="panel">
+<div class="row"><div><div class="small">ROOM CODE</div><div id="roomCode"></div></div><div><div class="small">ROUND</div><strong id="roundNo">—</strong></div><div><div class="small">YOU ARE</div><strong id="myName">—</strong></div></div>
+<div id="gameStatus" class="status">Waiting for players.</div>
+<div class="row" style="margin-top:12px"><button id="startBtn">Start game</button><button id="copyBtn" class="secondary">Copy invite details</button><button id="leaveBtn" class="secondary">Leave room</button></div>
+</div>
+<div class="panel"><h2>Piles (target: 11)</h2><div class="piles">
+<div class="pile red">RED<strong id="pileRed">0</strong></div><div class="pile blue">BLUE<strong id="pileBlue">0</strong></div><div class="pile green">GREEN<strong id="pileGreen">0</strong></div>
+</div></div>
+<div class="panel"><h2>Players</h2><div id="players" class="players"></div></div>
+<div id="choicePanel" class="panel hidden">
+<h2>Your secret play</h2><p class="small">Choose one unused number and one available token. Rainbow resolves before all numbered colour tokens.</p>
+<div class="small">NUMBER CARD</div><div id="numberChoices" class="choices" style="margin:8px 0 14px"></div>
+<div class="small">TOKEN</div><div id="tokenChoices" class="tokens" style="margin:8px 0 14px"></div>
+<div id="rainbowTargetWrap" class="hidden"><div class="small">RAINBOW TARGET</div><div class="row" style="margin:8px 0"><button class="secondary targetBtn" data-target="red">Red</button><button class="secondary targetBtn" data-target="blue">Blue</button><button class="secondary targetBtn" data-target="green">Green</button></div></div>
+<button id="submitBtn" disabled>Lock in play</button><div id="choiceStatus" class="status">Choose a card and token.</div>
+</div>
+<div class="panel"><h2>Round history</h2><div id="history" class="history small">No rounds played yet.</div></div>
+</section>
+</div>
+<script>
+let sb=null, roomCode=null, playerSecret=null, myId=null, poller=null, latest=null;
+let chosenNumber=null, chosenToken=null, chosenTarget='red';
+const $=id=>document.getElementById(id);
+function status(id,msg){$(id).textContent=msg}
+function setHidden(id,hide){$(id).classList.toggle('hidden',hide)}
+function randomSecret(){return crypto.randomUUID()}
+async function rpc(fn,args){const {data,error}=await sb.rpc(fn,args);if(error)throw error;return data}
+$('connectBtn').onclick=async()=>{
+ try{sb=window.supabase.createClient($('supabaseUrl').value.trim(),$('supabaseKey').value.trim());await rpc('overload_ping',{});setHidden('lobby',false);status('connectStatus','Connected successfully.');}
+ catch(e){status('connectStatus','Connection failed: '+e.message)}
+};
+async function enterRoom(code,secret,id){
+ roomCode=code;playerSecret=secret;myId=id;setHidden('setup',true);setHidden('lobby',true);setHidden('game',false);
+ $('roomCode').textContent=code;$('myName').textContent=$('playerName').value.trim()||'Player';
+ await refresh();if(poller)clearInterval(poller);poller=setInterval(refresh,1800);
+}
+$('createBtn').onclick=async()=>{
+ try{const name=$('playerName').value.trim();if(!name)throw Error('Enter your name first.');const secret=randomSecret();const r=await rpc('overload_create_room',{p_name:name,p_secret:secret});await enterRoom(r.room_code,secret,r.player_id);}
+ catch(e){status('lobbyStatus',e.message)}
+};
+$('joinBtn').onclick=async()=>{
+ try{const name=$('playerName').value.trim(),code=$('joinCode').value.trim().toUpperCase();if(!name||!code)throw Error('Enter your name and room code.');const secret=randomSecret();const r=await rpc('overload_join_room',{p_code:code,p_name:name,p_secret:secret});await enterRoom(code,secret,r.player_id);}
+ catch(e){status('lobbyStatus',e.message)}
+};
+$('startBtn').onclick=async()=>{try{await rpc('overload_start_game',{p_code:roomCode,p_secret:playerSecret});await refresh()}catch(e){status('gameStatus',e.message)}};
+$('copyBtn').onclick=async()=>{const txt='Join my OVERLOAD game! Room code: '+roomCode;try{await navigator.clipboard.writeText(txt);status('gameStatus','Invite details copied.')}catch{status('gameStatus',txt)}};
+$('leaveBtn').onclick=()=>{if(poller)clearInterval(poller);roomCode=null;setHidden('game',true);setHidden('lobby',false)};
+function makeChoices(){
+ const nums=$('numberChoices');nums.innerHTML='';
+ for(let n=0;n<=6;n++){const b=document.createElement('button');b.textContent=n;b.className='secondary'+(chosenNumber===n?' selected':'');b.disabled=latest.me.used_numbers.includes(n);b.onclick=()=>{chosenNumber=n;makeChoices();updateSubmit()};nums.append(b)}
+ const toks=$('tokenChoices');toks.innerHTML='';
+ for(const [token,label] of [['red','🔴 Red'],['blue','🔵 Blue'],['green','🟢 Green'],['rainbow','🌈 Rainbow']]){
+  const b=document.createElement('button');b.textContent=label;b.className='secondary'+(chosenToken===token?' selected':'');b.disabled=latest.me.tokens[token]<=0;b.onclick=()=>{chosenToken=token;makeChoices();setHidden('rainbowTargetWrap',token!=='rainbow');updateSubmit()};toks.append(b)
+ }
+}
+function updateSubmit(){$('submitBtn').disabled=chosenNumber===null||!chosenToken||(chosenToken==='rainbow'&&!chosenTarget)}
+document.querySelectorAll('.targetBtn').forEach(b=>b.onclick=()=>{chosenTarget=b.dataset.target;document.querySelectorAll('.targetBtn').forEach(x=>x.classList.toggle('selected',x===b));updateSubmit()});
+$('submitBtn').onclick=async()=>{
+ try{await rpc('overload_submit_play',{p_code:roomCode,p_secret:playerSecret,p_number:chosenNumber,p_token:chosenToken,p_target:chosenToken==='rainbow'?chosenTarget:null});setHidden('choicePanel',true);status('gameStatus','Your play is locked in. Waiting for everyone else…');}
+ catch(e){status('choiceStatus',e.message)}
+};
+async function refresh(){
+ if(!roomCode)return;
+ try{
+  const s=await rpc('overload_get_room',{p_code:roomCode,p_secret:playerSecret});latest=s;
+  $('roundNo').textContent=s.state==='finished'?'Finished':(s.round_no+'/7');
+  $('pileRed').textContent=s.piles.red;$('pileBlue').textContent=s.piles.blue;$('pileGreen').textContent=s.piles.green;
+  $('players').innerHTML='';
+  for(const p of s.players){const d=document.createElement('div');d.className='player';d.innerHTML='<b></b><span class="small"></span>';d.querySelector('b').textContent=p.name+(p.id===myId?' (you)':'');d.querySelector('span').textContent=p.score+' points · '+(p.submitted?'Locked in':'Choosing');$('players').append(d)}
+  $('startBtn').disabled=!(s.is_host&&s.state==='lobby'&&s.players.length>=2);
+  setHidden('startBtn',s.state!=='lobby'&&!s.is_host);
+  if(s.state==='lobby')status('gameStatus',s.players.length+'/8 players joined. The host can start with at least 2.');
+  else if(s.state==='finished')status('gameStatus','Game finished! Winner: '+s.winner+'.');
+  else status('gameStatus',s.players.filter(p=>p.submitted).length+'/'+s.players.length+' players have locked in.');
+  const canChoose=s.state==='playing'&&!s.me.submitted;
+  setHidden('choicePanel',!canChoose);
+  if(canChoose){chosenNumber=null;chosenToken=null;chosenTarget='red';makeChoices();setHidden('rainbowTargetWrap',true);status('choiceStatus','Choose a card and token.');}
+  const h=$('history');h.innerHTML='';
+  if(!s.history.length)h.textContent='No rounds played yet.';
+  else for(const r of [...s.history].reverse()){const d=document.createElement('div');d.className='historyline';d.textContent='Round '+r.round+': '+r.lines.join(' · ');h.append(d)}
+ }catch(e){status('gameStatus','Could not refresh: '+e.message)}
+}
+</script></body></html>
